@@ -144,6 +144,6 @@ SELECT count(*) FROM ref_flow_txs WHERE enriched_at IS NULL;
 
 ## 関連
 
-- コード: `crates/ref_flow/README.md`、`crates/persistence/src/ref_flow.rs`、`crates/dex/src/ref_trade.rs`
+- コード: `crates/ref_flow/src/lib.rs` (モジュール構成は doc コメント)、`crates/ref_flow/src/bin/ref_flow_import.rs` (importer の使い方)、`crates/persistence/src/ref_flow.rs`、`crates/dex/src/ref_trade.rs`
 - Python 版 (退役予定): `.tmp/ref_flow/collect.py`、`budget.py`、`PLAN_budget_v6.md`
 - NearBlocks API: https://api.nearblocks.io/api-docs/
