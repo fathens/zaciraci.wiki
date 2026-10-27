@@ -1,0 +1,149 @@
+# NearBlock 同期
+
+NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフローを収集し、mpg (zaciraci-mpg) に保存する仕組みの運用情報をまとめる。
+
+実装は `crates/ref_flow` (Rust、backend プロセス内の cron タスク)。前身はローカル Mac の cron で動く Python コレクタ `.tmp/ref_flow/collect.py`。
+
+## 現在の状態
+
+| 項目 | 状態 | 更新日 |
+|---|---|---|
+| Rust コレクタ | 実装完了、ブランチ `feature/ref-flow-collector`、CI 緑、PR 未作成 | 2026-10-27 |
+| 本番 (fly.io) | 未デプロイ、`REF_FLOW_ENABLED` は既定 `false` | 2026-10-27 |
+| Python cron | 稼働中 (30 分おき、約 110.5k リクエスト/日) | 2026-10-27 |
+| 既存データ移行 | importer 実装済み、1 日分の dry run 済み、本番 `--apply` 未実施 | 2026-10-27 |
+
+## 構成
+
+```
+NearBlocks v3 API
+   │  list   /v3/accounts/v2.ref-finance.near/receipts?limit=100
+   │  enrich /v3/txns/{hash}/receipts
+   ▼
+crates/ref_flow (backend 内 tokio タスク、cron "0 0,30 * * * *")
+   forward → recent gaps → enrich → old gaps → cleanup
+   ▼
+mpg: ref_flow_receipts / ref_flow_txs / ref_flow_trades
+     ref_flow_collector_state / ref_flow_ledger / ref_flow_runs
+```
+
+### 1 サイクルの流れ
+
+1. **forward**: 最新から `since_ns` まで list ページを遡る (最大 100 ページ)。収まらなければ gap として登録し次サイクルへ。
+2. **recent gaps**: 直近の gap をサイクル開始から 10 分以内で消化。
+3. **enrich**: 未 enrich の tx (`enriched_at IS NULL`) を 30 分バケット新しい順のラウンドロビンで取り出し、レシートツリーを取得して約定を復元。4 ワーカー。
+4. **old gaps**: 残り時間で古い gap を消化。
+5. **cleanup**: `REF_FLOW_RETENTION_DAYS` (既定 90、下限 31) より古い行をバッチ削除。
+
+サイクル間隔の下限は 10 分。1 サイクルの上限は 25 分。
+
+### 約定の復元ルール
+
+- 正は Ref コントラクトのログ `Swapped {in} {tok} for {out} {tok}` と `Swap_by_output ...`。JSON の数値や `outcome.result` は使わない (serde の f64 丸め、u64 超の値が 43%)。
+- `ft_on_transfer` の `msg` は JSON 文字列リテラルとして 1 段ずつ unescape (最大 4 段)。空 msg は deposit。
+- 経路形状は Chain / Split。Split の総量は先頭 token_in / 末尾 token_out を共有する leg の和。ホップごとの数量も保存。
+- 3 回失敗した tx は隔離 (`attempts`)。パーサ修正後の再 enrich は `persistence::ref_flow::tx::reset_enrichment`。
+
+## テーブル
+
+| テーブル | 役割 | 主キー |
+|---|---|---|
+| `ref_flow_receipts` | list で得た swap / ft_on_transfer レシート (成功・失敗とも) | `receipt_id` |
+| `ref_flow_txs` | 成功 tx の enrich マーカー (`enriched_at`, `attempts`, `trade_count`) | `tx_hash` |
+| `ref_flow_trades` | 復元した約定 (経路、ホップ別数量、手数料) | `receipt_id` |
+| `ref_flow_collector_state` | コレクタ状態 (JSONB、CAS version、1 行のみ) | `id = 1` |
+| `ref_flow_ledger` | UTC 日ごとのリクエスト数 | `day` |
+| `ref_flow_runs` | パスごとの実行記録 (stream, credits, http429, note, parse_stats) | `id` |
+
+マイグレーション: `2026-10-26-000000_create_ref_flow_tables`, `2026-10-26-000001_create_ref_flow_collector_state`。
+
+## 設定
+
+| キー | 置き場所 | 既定 | 意味 |
+|---|---|---|---|
+| `NEARBLOCKS_API_KEY` | fly secret | 未設定 | Bearer キー。未設定ならコレクタは待機 |
+| `REF_FLOW_ENABLED` | config_store | `false` | kill switch。毎 tick 再読込 |
+| `REF_FLOW_CRON_SCHEDULE` | config_store | `0 0,30 * * * *` | サイクル時刻 |
+| `REF_FLOW_RETENTION_DAYS` | config_store | `90` | 保持日数 (下限 31) |
+| `REF_FLOW_DAY_ALLOW_CAP` | config_store | `113000` | 日次予算の上限。組込上限を下げる方向にのみ効く |
+
+Standard プランの定数 (`budget::STANDARD`) はコンパイル時定数。
+
+## NearBlocks API と予算
+
+| 項目 | 値 |
+|---|---|
+| プラン | Standard (2026-09-19 移行) |
+| プロバイダ上限 | 187,500 req/日、3,750,000 req/月、500 req/分 |
+| 自主上限 | 113,000 req/日 (3.6M/31)、月 3,600,000、サイクル 6,000 |
+| レート | 420 req/分、最小間隔 200 ms (5 req/s) |
+| User-Agent | `zaciraci-flow-sampler` (独自 UA でないと Cloudflare が 403) |
+| 単位 | list 1 ページ = 1 リクエスト、enrich 1 tx = 1 リクエスト |
+
+予算は Python `budget.py` と同じ方針: forward 用の前倒し予備 R(t)、暦月・31 日ローリング・enrich 壁の 3 つの壁、日内ペーシング。各 HTTP 試行前に台帳へ前払い計上 (fail-closed)。429 を受けたら 55 分 cooldown。
+
+実測 (2026-10 下旬): forward 約 0.9k/日、新規 tx の enrich に必要なのは約 25k/日。Python が 110.5k/日張り付きなのは 09-07 以降の履歴バックログ (約 383 万 tx) を消化しているため。
+
+## カットオーバー手順 (Python cron → fly.io)
+
+方針 (2026-10-27 決定): **併用はしない**。理由は 2 つ。両者の台帳が独立で合計 137k/日では月間壁を約 17 日で突破すること、同じ :00/:30 に両者が 420/分で enrich すると 500/分を超えて毎サイクル 429 → 55 分 cooldown になること。
+
+分単位の同時性は不要。守るのは順序だけ。Rust の `since_ns` は初回サイクル時刻で初期化されるので、Python を先に止めると停止から起動までのレシートがどちらにも残らない。
+
+1. PR を develop にマージし、`fly secrets set NEARBLOCKS_API_KEY=...` を設定して deploy。
+2. config_store で `REF_FLOW_ENABLED=true`。`ref_flow_runs` に `fwd` 行が記録されたことを確認。
+3. 都合のよいタイミングでローカルの crontab から collect.py の行を外す。1〜2 サイクル重なるのは許容 (二重消費は数千リクエスト、429 が出ても両方自力で復帰)。
+4. Python 停止後、raw アーカイブが確定したら importer を dry-run → `--apply`。Rust 稼働中でも安全 (tx 行ロックで直列化、importer は pending の tx にだけ書く)。
+5. Python 側の `budget.py` は変更不要。cap も 113000 のまま。
+
+逆順 (Python 停止 → Rust 起動) にしたい場合は、`ref_flow_collector_state` に Python の watermark (`state.json` の `forward.receipts` 秒 → ns) を入れた行を事前に INSERT する。
+
+## 既存データ移行 (importer)
+
+```
+cargo run --release -p ref_flow --features importer --bin ref_flow_import -- \
+    --raw-dir .tmp/ref_flow/raw --since 2026-09-10 --until 2026-10-27 \
+    --compare-csv .tmp/ref_flow/analysis/trades.csv          # dry run
+# --apply で書込み。DATABASE_URL で接続先を選ぶ (mpg は fly proxy 経由)。
+# state / ledger / runs は触らない。
+```
+
+- 投入するのは receipts / txs / trades のみ。Python の `enriched` データは `OnlyIfPending` (fly 側の行が勝つ)。
+- legacy 行 (08-29〜09-09、メタデータ欠落) は投入しない (ユーザ決定)。
+- 1 日分 (2026-10-24) の dry run 結果: reject 0、約定 14,877 件。Python `trades.csv` 比で matched 13,433、new_here 1,432 (+10.6%、near_withdraw / swap+withdraw batch / 入れ子 client_echo の回収)、mismatched 12 (全件 split 経路の集計規約差)。
+- Python が enrich しきれなかったバックログは importer 後に fly 側の pending となり、Rust が引き続き消化する。
+
+## 監視
+
+- **鮮度**: `ref_flow_runs` の最新 `fwd` 行の `run_at`。`note` の `stop=` 理由。
+- **予算**: `ref_flow_ledger` の当日 `requests` と 31 日合計。`ref_flow_runs.http429`。
+- **網羅率**: `persistence::ref_flow::tx::coverage_by_bucket` (30 分バケットの enriched / ok)。
+- **状態**: `ref_flow_collector_state.state` の `gaps` 件数 (上限 64)、`cooldown_until`。
+
+```sql
+-- 最新のパス
+SELECT run_at, stream, pages, receipts, trades, credits, http429, note
+  FROM ref_flow_runs ORDER BY run_at DESC LIMIT 10;
+
+-- 直近 31 日の消費
+SELECT sum(requests) FROM ref_flow_ledger WHERE day > current_date - 31;
+
+-- pending の滞留
+SELECT count(*) FROM ref_flow_txs WHERE enriched_at IS NULL;
+```
+
+## 決定の記録
+
+| 日付 | 決定 |
+|---|---|
+| 2026-10-25 | 生 JSON は DB に入れない。正規化 3 テーブル + 状態 3 テーブル |
+| 2026-10-25 | sampling 廃止、全件 enrich。超過時は間引かず遅延 (Standard 移行後の網羅率 100% を根拠に) |
+| 2026-10-25 | legacy 行は投入しない。importer 専用ロールは作らない |
+| 2026-10-25 | 約定の正はログ行。JSON 数値・`outcome.result` は使わない |
+| 2026-10-27 | 併用せず、deploy と同時に Python cron 停止 (順序は Rust 先) |
+
+## 関連
+
+- コード: `crates/ref_flow/README.md`、`crates/persistence/src/ref_flow.rs`、`crates/dex/src/ref_trade.rs`
+- Python 版 (退役予定): `.tmp/ref_flow/collect.py`、`budget.py`、`PLAN_budget_v6.md`
+- NearBlocks API: https://api.nearblocks.io/api-docs/
