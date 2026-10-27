@@ -8,7 +8,7 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 
 | 項目 | 状態 | 更新日 |
 |---|---|---|
-| Rust コレクタ | 実装完了、ブランチ `feature/ref-flow-collector`、CI 緑、PR 未作成 | 2026-10-27 |
+| Rust コレクタ | 実装完了、PR [#6](https://github.com/fathens/zaciraci/pull/6) (`feature/ref-flow-collector` → develop) レビュー待ち | 2026-10-27 |
 | 本番 (fly.io) | 未デプロイ、`REF_FLOW_ENABLED` は既定 `false` | 2026-10-27 |
 | Python cron | 稼働中 (30 分おき、約 110.5k リクエスト/日) | 2026-10-27 |
 | 既存データ移行 | importer 実装済み、1 日分の dry run 済み、本番 `--apply` 未実施 | 2026-10-27 |
