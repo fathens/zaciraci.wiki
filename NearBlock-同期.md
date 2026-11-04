@@ -9,10 +9,10 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | 項目 | 状態 | 更新日 |
 |---|---|---|
 | Rust コレクタ | develop にマージ済み (PR [#6](https://github.com/fathens/zaciraci/pull/6)、マージコミット `5628a0a`)。レビュー指摘 10 件対応済み | 2026-11-04 |
-| 本番 (fly.io) | 1.5.0 デプロイ済み (fly release v29、タグ `1.5.0`)。migration 2 本適用済みで `ref_flow_*` 6 テーブル作成確認 (全て 0 行)。`REF_FLOW_ENABLED=true` を 12:21 UTC に投入。初回サイクル 12:30 UTC 成功 (fwd 1 ページ、since_ns 初期化、台帳 20、429 なし) | 2026-11-04 |
+| 本番 (fly.io) | 1.5.0 デプロイ済み (fly release v29、タグ `1.5.0`)。migration 2 本適用済みで `ref_flow_*` 6 テーブル作成確認 (全て 0 行)。`REF_FLOW_ENABLED=true` を 12:21 UTC に投入。初回サイクル 12:30 UTC 成功。13:00 UTC サイクルで実データ取り込み (12 ページ 300 レシート / 282 tx enrich / 224 約定、93 秒、429 なし)。同一窓の Python 実数 300 件と完全一致 | 2026-11-04 |
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
-| Python cron | 稼働中 (30 分おき、約 110.5k リクエスト/日)。Rust の 13:00 UTC サイクル確認後に停止予定 | 2026-11-04 |
-| 既存データ移行 | importer 実装済み、1 日分の dry run 済み、本番 `--apply` 未実施 | 2026-10-27 |
+| Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
+| 既存データ移行 | importer 実装済み、1 日分の dry run 済み。Python 停止後の全期間 dry run → 本番 `--apply` が次の作業 | 2026-11-04 |
 
 ## 構成
 
