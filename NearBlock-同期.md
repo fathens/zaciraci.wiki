@@ -10,6 +10,7 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 |---|---|---|
 | Rust コレクタ | develop にマージ済み (PR [#6](https://github.com/fathens/zaciraci/pull/6)、マージコミット `5628a0a`)。レビュー指摘 10 件対応済み | 2026-11-04 |
 | 本番 (fly.io) | 未デプロイ (develop は未リリース)、`REF_FLOW_ENABLED` は既定 `false` | 2026-11-04 |
+| fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 稼働中 (30 分おき、約 110.5k リクエスト/日) | 2026-10-27 |
 | 既存データ移行 | importer 実装済み、1 日分の dry run 済み、本番 `--apply` 未実施 | 2026-10-27 |
 
