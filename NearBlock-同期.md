@@ -12,7 +12,7 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | 本番 (fly.io) | 1.5.0 デプロイ済み (fly release v29、タグ `1.5.0`)。migration 2 本適用済みで `ref_flow_*` 6 テーブル作成確認 (全て 0 行)。`REF_FLOW_ENABLED=true` を 12:21 UTC に投入。初回サイクル 12:30 UTC 成功。13:00 UTC サイクルで実データ取り込み (12 ページ 300 レシート / 282 tx enrich / 224 約定、93 秒、429 なし)。同一窓の Python 実数 300 件と完全一致 | 2026-11-04 |
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
-| 既存データ移行 | importer 実装済み、1 日分の dry run 済み。Python 停止後の全期間 dry run → 本番 `--apply` が次の作業 | 2026-11-04 |
+| 既存データ移行 | 全期間 dry run 完了 (55 日分、09-10〜11-04): レシート 734 万行 (成功 319 万)、約定 310 万、parse error 0、reject 0、切り詰めファイル 0。本番 `--apply` は未実施 | 2026-11-04 |
 
 ## 構成
 
@@ -101,13 +101,20 @@ Standard プランの定数 (`budget::STANDARD`) はコンパイル時定数。
 
 ## 既存データ移行 (importer)
 
+importer は `--raw-dir` の全ファイルをメモリに展開する (1 日分 96 ファイルで RSS 約 3 GB、21 秒)。アーカイブ全体 (7,105 ファイル、4.9 GB) を一括では流せないので、キャプチャ日ごとに回すラッパー `.tmp/ref_flow/import_days.sh` を使う。
+
 ```
-cargo run --release -p ref_flow --features importer --bin ref_flow_import -- \
-    --raw-dir .tmp/ref_flow/raw --since 2026-09-10 --until 2026-10-27 \
-    --compare-csv .tmp/ref_flow/analysis/trades.csv          # dry run
-# --apply で書込み。DATABASE_URL で接続先を選ぶ (mpg は fly proxy 経由)。
-# state / ledger / runs は触らない。
+cargo build --release -p ref_flow --features importer          # 1 回だけ
+.tmp/ref_flow/import_days.sh                                   # dry run (全日)
+# --apply で書込み。別ターミナルで proxy を立てて DATABASE_URL を渡す:
+#   fly mpg proxy z7y24ody2gmogqd1
+#   DATABASE_URL=postgres://fly-user:<pw>@127.0.0.1:16380/fly-db .tmp/ref_flow/import_days.sh --apply
+# 日ごとの done マーカー (import/done/<mode>/) で再開可。importer は冪等。
 ```
+
+- `--since/--until` は 09-10〜当日の広域で固定する。enrich ファイルには Python のバックログ由来で数週間前の tx が混ざるため、ファイルの日付ではなく行の日付で採否を決める。
+- 日付順に処理し、各 run の中でも receipts → enrich の順に書くので、enrich 対象の tx 行は必ず先に存在する。
+- state / ledger / runs は触らない。
 
 - 投入するのは receipts / txs / trades のみ。Python の `enriched` データは `OnlyIfPending` (fly 側の行が勝つ)。
 - legacy 行 (08-29〜09-09、メタデータ欠落) は投入しない (ユーザ決定)。
