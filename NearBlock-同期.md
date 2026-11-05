@@ -109,13 +109,15 @@ Standard プランの定数 (`budget::STANDARD`) はコンパイル時定数。
 importer は `--raw-dir` の全ファイルをメモリに展開する (1 日分 96 ファイルで RSS 約 3 GB、21 秒)。アーカイブ全体 (7,105 ファイル、4.9 GB) を一括では流せないので、キャプチャ日ごとに回すラッパー `.tmp/ref_flow/import_days.sh` を使う。
 
 ```
-cargo build --release -p ref_flow --features importer          # 1 回だけ
-.tmp/ref_flow/import_days.sh                                   # dry run (全日)
-# --apply で書込み。別ターミナルで proxy を立てて DATABASE_URL を渡す:
-#   fly mpg proxy z7y24ody2gmogqd1
-#   DATABASE_URL=postgres://fly-user:<pw>@127.0.0.1:16380/fly-db .tmp/ref_flow/import_days.sh --apply
+makers --makefile .tmp/ref_flow/Makefile.toml build    # release の importer をビルド
+makers --makefile .tmp/ref_flow/Makefile.toml dry      # dry run (全日、日別チャンク)
+makers --makefile .tmp/ref_flow/Makefile.toml apply    # 本番へ書込み
+makers --makefile .tmp/ref_flow/Makefile.toml verify   # watcher で件数と直近 run 行を表示
+# dry / apply は import_days.sh の引数をそのまま受ける (--from YYYYMMDD --to YYYYMMDD など)。
 # 日ごとの done マーカー (import/done/<mode>/) で再開可。importer は冪等。
 ```
+
+`apply` (`import_apply.sh`) はパスワードを扱わない。`fly mpg connect -u fly-user` を裏で開いたまま (psql は FIFO 待ち)、flyctl が psql に渡した接続 URI を psql の引数から読み取り、同じ proxy (127.0.0.1:16380) に importer を接続する。終了時に FIFO を閉じてセッションを畳む。`--check` で接続だけ確認できる (URI はマスク表示)。ポート 16380 が使用中なら開始しない。
 
 - `--since/--until` は 09-10〜当日の広域で固定する。enrich ファイルには Python のバックログ由来で数週間前の tx が混ざるため、ファイルの日付ではなく行の日付で採否を決める。
 - 日付順に処理し、各 run の中でも receipts → enrich の順に書くので、enrich 対象の tx 行は必ず先に存在する。
