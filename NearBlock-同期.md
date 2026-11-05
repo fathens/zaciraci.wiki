@@ -13,7 +13,7 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
 | 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7) (`feature/ref-flow-rate-margin`: 4 req/s、429 で全ワーカー一時停止 + Retry-After、http429 記録) CI 緑、マージ待ち | 2026-11-05 |
-| 既存データ移行 | 全期間 dry run 完了 (55 日分、09-10〜11-04): レシート 734 万行 (成功 319 万)、約定 310 万、parse error 0、reject 0、切り詰めファイル 0。本番 `--apply` は未実施 | 2026-11-04 |
+| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 (`feature/ref-flow-import-batch`、PR 未作成) して 04:06 UTC に再開、09-19 は 1.9 分で完了 | 2026-11-05 |
 
 ## 構成
 
@@ -122,6 +122,9 @@ makers --makefile .tmp/ref_flow/Makefile.toml verify   # watcher で件数と直
 - `--since/--until` は 09-10〜当日の広域で固定する。enrich ファイルには Python のバックログ由来で数週間前の tx が混ざるため、ファイルの日付ではなく行の日付で採否を決める。
 - 日付順に処理し、各 run の中でも receipts → enrich の順に書くので、enrich 対象の tx 行は必ず先に存在する。
 - state / ledger / runs は触らない。
+- 書込速度: receipts はチャンク INSERT で 30 万行 / 2.5 分。enrich は 1 tx ずつだと proxy 越しで約 2.6 tx/s (09-19 の 47,627 tx が 40 分で終わらず timeout) → `record_enrichment_batch` (500 tx を 1 トランザクション・3 文) と `lookup_pool_fees_at` (チャンクの pool をまとめて 1 クエリ) で 1 日 2 分程度に短縮 (2026-11-05)。
+- pool_info のスナップショットは 2026-10-06 以降しか無いので、それ以前の約定には fee_bps が付かない (NULL)。
+- Startup 期 (09-10〜09-19) は Python が sampling していたため大半の tx が未 enrich のまま入る → collector の pending が約 95 万件に増え、日次予算 (約 10 万件/日) で順次消化される。1.5.0 の 5 req/s では毎サイクル 429 → cooldown になるので 1.5.1 (PR #7) の deploy が前提。
 
 - 投入するのは receipts / txs / trades のみ。Python の `enriched` データは `OnlyIfPending` (fly 側の行が勝つ)。
 - legacy 行 (08-29〜09-09、メタデータ欠落) は投入しない (ユーザ決定)。
