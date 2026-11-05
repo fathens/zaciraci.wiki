@@ -13,7 +13,7 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
 | 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7) を develop にマージ (7e8ce44)。1.5.1 として release・deploy 済み (fly v30、11:48 UTC)。初回サイクル (12:00 UTC) で 429 なし、enrich は日内ペーシングの予算上限で停止 (stop=Budget) = 設計どおり | 2026-11-05 |
-| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 (PR [#8](https://github.com/fathens/zaciraci/pull/8))。チームレビューで fee の時点ずれ等 4 件を修正 (fee は各約定の block_time で解決)、PR [#8](https://github.com/fathens/zaciraci/pull/8) を develop にマージ (127e7c7)、1.5.1 に同梱。42/55 日は旧意味論で書かれたため後始末が必要 (下記) | 2026-11-05 |
+| 既存データ移行 | **apply 完了 (11-05 12:27 UTC、55 日分)**。本番: receipts 7,356,463 / txs 3,192,929 (pending 9,421、isolated 56) / trades 3,110,065。後始末 1 件残: 10-06 以前の約定 853,618 行の fee_bps を NULL に (`.tmp/ref_flow/import/fee_cleanup.sql`)。10-06 以降は pool fee の変更履歴ゼロのため正しい | 2026-11-05 |
 
 ## 構成
 
@@ -124,7 +124,8 @@ makers --makefile .tmp/ref_flow/Makefile.toml verify   # watcher で件数と直
 - state / ledger / runs は触らない。
 - 書込速度: receipts はチャンク INSERT で 30 万行 / 2.5 分。enrich は 1 tx ずつだと proxy 越しで約 2.6 tx/s (09-19 の 47,627 tx が 40 分で終わらず timeout) → `record_enrichment_batch` (500 tx を 1 トランザクション・3 文) と `lookup_pool_fees_at` (チャンクの pool をまとめて 1 クエリ) で 1 日 2 分程度に短縮 (2026-11-05)。
 - pool_info のスナップショットは 2026-10-06 以降しか無いので、それ以前の約定には fee_bps が付かない (NULL)。
-- **後始末 (2026-11-05 のレビューで判明)**: 09-10〜10-22 分の apply は「チャンク最大時刻の fee」で書かれた。修正後の意味論 (各約定の block_time) に揃えるには、(1) `block_time < '2026-10-06' AND fee_bps IS NOT NULL` の trades の fee_bps を NULL に更新、(2) 10-06 以降は `SELECT pool_id FROM pool_info GROUP BY 1 HAVING count(DISTINCT total_fee) > 1` が空なら正しい値のまま、空でなければ該当 tx を `reset_enrichment` で再取込。apply 完了後に実施。
+- **後始末 (2026-11-05 のレビューで判明)**: 09-10〜10-22 分の apply は「チャンク最大時刻の fee」で書かれた。修正後の意味論 (各約定の block_time) に揃えるには、(1) `block_time < '2026-10-06' AND fee_bps IS NOT NULL` の trades (853,618 行) の fee_bps を NULL に更新 (`.tmp/ref_flow/import/fee_cleanup.sql`)、(2) 10-06 以降は pool_info で total_fee が変わった pool が 0 件 (11-05 確認、全件走査 3.6 分) なので正しい値のまま。(1) は未実施。
+- **apply 実績 (11-05)**: 6 スライス (背景実行の 2 時間上限で分割)、receipts 挿入 6,891,610、enrich 記録 2,956,773 (trades 2,891,115)、live/先行分 skip 210,244、09-10 以前の tx 876,128 は not_in_frame。Python が長期間 backlog を enrich していたため、import 後の collector の pending は約 1 万件に収束。
 - Startup 期 (09-10〜09-19) は Python が sampling していたため大半の tx が未 enrich のまま入る → collector の pending が約 95 万件に増え、日次予算 (約 10 万件/日) で順次消化される。1.5.0 の 5 req/s では毎サイクル 429 → cooldown になるので 1.5.1 (PR #7) の deploy が前提。
 
 - 投入するのは receipts / txs / trades のみ。Python の `enriched` データは `OnlyIfPending` (fly 側の行が勝つ)。
