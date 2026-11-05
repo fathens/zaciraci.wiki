@@ -12,8 +12,8 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | 本番 (fly.io) | 1.5.0 デプロイ済み (fly release v29、タグ `1.5.0`)。migration 2 本適用済みで `ref_flow_*` 6 テーブル作成確認 (全て 0 行)。`REF_FLOW_ENABLED=true` を 12:21 UTC に投入。初回サイクル 12:30 UTC 成功。13:00 UTC サイクルで実データ取り込み (12 ページ 300 レシート / 282 tx enrich / 224 約定、93 秒、429 なし)。同一窓の Python 実数 300 件と完全一致 | 2026-11-04 |
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
-| 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7): 4 req/s、429 で全ワーカー一時停止 + Retry-After、http429 記録。チームレビュー (4 名) の指摘 3 件を修正コミット済み (push 待ち) | 2026-11-05 |
-| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 (PR [#8](https://github.com/fathens/zaciraci/pull/8))。チームレビューで fee の時点ずれ等 4 件を修正 (fee は各約定の block_time で解決、push 待ち)。42/55 日は旧意味論で書かれたため後始末が必要 (下記) | 2026-11-05 |
+| 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7): 4 req/s、429 で全ワーカー一時停止 + Retry-After、http429 記録。チームレビュー (4 名) の指摘を修正、再確認 OK、CI 緑。マージ待ち | 2026-11-05 |
+| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 (PR [#8](https://github.com/fathens/zaciraci/pull/8))。チームレビューで fee の時点ずれ等 4 件を修正 (fee は各約定の block_time で解決)、再確認 OK、CI 緑、マージ待ち。42/55 日は旧意味論で書かれたため後始末が必要 (下記) | 2026-11-05 |
 
 ## 構成
 
