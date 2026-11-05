@@ -12,8 +12,8 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | 本番 (fly.io) | 1.5.0 デプロイ済み (fly release v29、タグ `1.5.0`)。migration 2 本適用済みで `ref_flow_*` 6 テーブル作成確認 (全て 0 行)。`REF_FLOW_ENABLED=true` を 12:21 UTC に投入。初回サイクル 12:30 UTC 成功。13:00 UTC サイクルで実データ取り込み (12 ページ 300 レシート / 282 tx enrich / 224 約定、93 秒、429 なし)。同一窓の Python 実数 300 件と完全一致 | 2026-11-04 |
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
-| 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7) (`feature/ref-flow-rate-margin`: 4 req/s、429 で全ワーカー一時停止 + Retry-After、http429 記録) CI 緑、マージ待ち | 2026-11-05 |
-| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 + fee 検索を LIMIT 1 プローブ化 (PR [#8](https://github.com/fathens/zaciraci/pull/8)) して再開。33/55 日完了、残りは 1 日 5〜15 分 | 2026-11-05 |
+| 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7): 4 req/s、429 で全ワーカー一時停止 + Retry-After、http429 記録。チームレビュー (4 名) の指摘 3 件を修正コミット済み (push 待ち) | 2026-11-05 |
+| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 (PR [#8](https://github.com/fathens/zaciraci/pull/8))。チームレビューで fee の時点ずれ等 4 件を修正 (fee は各約定の block_time で解決、push 待ち)。42/55 日は旧意味論で書かれたため後始末が必要 (下記) | 2026-11-05 |
 
 ## 構成
 
@@ -124,6 +124,7 @@ makers --makefile .tmp/ref_flow/Makefile.toml verify   # watcher で件数と直
 - state / ledger / runs は触らない。
 - 書込速度: receipts はチャンク INSERT で 30 万行 / 2.5 分。enrich は 1 tx ずつだと proxy 越しで約 2.6 tx/s (09-19 の 47,627 tx が 40 分で終わらず timeout) → `record_enrichment_batch` (500 tx を 1 トランザクション・3 文) と `lookup_pool_fees_at` (チャンクの pool をまとめて 1 クエリ) で 1 日 2 分程度に短縮 (2026-11-05)。
 - pool_info のスナップショットは 2026-10-06 以降しか無いので、それ以前の約定には fee_bps が付かない (NULL)。
+- **後始末 (2026-11-05 のレビューで判明)**: 09-10〜10-22 分の apply は「チャンク最大時刻の fee」で書かれた。修正後の意味論 (各約定の block_time) に揃えるには、(1) `block_time < '2026-10-06' AND fee_bps IS NOT NULL` の trades の fee_bps を NULL に更新、(2) 10-06 以降は `SELECT pool_id FROM pool_info GROUP BY 1 HAVING count(DISTINCT total_fee) > 1` が空なら正しい値のまま、空でなければ該当 tx を `reset_enrichment` で再取込。apply 完了後に実施。
 - Startup 期 (09-10〜09-19) は Python が sampling していたため大半の tx が未 enrich のまま入る → collector の pending が約 95 万件に増え、日次予算 (約 10 万件/日) で順次消化される。1.5.0 の 5 req/s では毎サイクル 429 → cooldown になるので 1.5.1 (PR #7) の deploy が前提。
 
 - 投入するのは receipts / txs / trades のみ。Python の `enriched` データは `OnlyIfPending` (fly 側の行が勝つ)。
