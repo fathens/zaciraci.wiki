@@ -13,7 +13,7 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
 | 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7) (`feature/ref-flow-rate-margin`: 4 req/s、429 で全ワーカー一時停止 + Retry-After、http429 記録) CI 緑、マージ待ち | 2026-11-05 |
-| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 (`feature/ref-flow-import-batch`、PR 未作成) して 04:06 UTC に再開、09-19 は 1.9 分で完了 | 2026-11-05 |
+| 既存データ移行 | 本番 `apply` 実行中 (11-05 02:22 UTC 開始)。09-19 で enrich 書込が 1 tx ずつ (約 2.6 tx/s) のため 40 分 timeout → importer を 500 tx バッチ化 + fee 検索を LIMIT 1 プローブ化 (PR [#8](https://github.com/fathens/zaciraci/pull/8)) して再開。33/55 日完了、残りは 1 日 5〜15 分 | 2026-11-05 |
 
 ## 構成
 
