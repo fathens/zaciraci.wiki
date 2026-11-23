@@ -8,12 +8,13 @@ NearBlocks API から Ref Finance (`v2.ref-finance.near`) のスワップフロ�
 
 | 項目 | 状態 | 更新日 |
 |---|---|---|
-| Rust コレクタ | 1.5.1 で安定稼働 (fly v30)。11-05 15:00 UTC サイクル: 429 ゼロ、候補 1,268 を全件 enrich、stop=None。backlog 消化完了 | 2026-11-05 |
+| Rust コレクタ | 1.5.1 で安定稼働 (fly v30)。11-06 以降は 30 分サイクルの欠落なし。最後の `RateLimited` は 11-05 04:02 UTC (1.5.0) で、1.5.1 以降は 429 ゼロ・cooldown なし。pending 0 / 隔離 0、日別 enrich 率 100%、未消化 gap 0。最新レシートは 11-23 01:59 UTC。詳細は「監視」の稼働確認 | 2026-11-23 |
 | 本番 (fly.io) | 1.5.1 デプロイ済み (fly release v30、タグ `1.5.1`、11-05 11:48 UTC)。1.5.0 は v29。migration 2 本適用済みで `ref_flow_*` 6 テーブル作成確認 (全て 0 行)。`REF_FLOW_ENABLED=true` を 12:21 UTC に投入。初回サイクル 12:30 UTC 成功。13:00 UTC サイクルで実データ取り込み (12 ページ 300 レシート / 282 tx enrich / 224 約定、93 秒、429 なし)。同一窓の Python 実数 300 件と完全一致 | 2026-11-04 |
 | fly secret `NEARBLOCKS_API_KEY` | 設定済み (app は再起動し healthy、現行イメージに collector は未搭載) | 2026-11-04 |
 | Python cron | 停止 (2026-11-04 13:08 UTC に crontab 行をコメントアウト)。最終 run は 13:00 UTC。raw アーカイブはこの run で確定 | 2026-11-04 |
 | 429 対策 | PR [#7](https://github.com/fathens/zaciraci/pull/7) を develop にマージ (7e8ce44)。1.5.1 として release・deploy 済み (fly v30、11:48 UTC)。初回サイクル (12:00 UTC) で 429 なし、enrich は日内ペーシングの予算上限で停止 (stop=Budget) = 設計どおり | 2026-11-05 |
 | 既存データ移行 | **完了** (apply 11-05 12:27 UTC、fee 後始末 11-05 15:20 UTC)。本番: receipts 7,360,337 / txs 3,195,117 (pending 0) / trades 3,121,759、fee 付き 996,446 (10-06 以降のみ)。日別網羅率 100% | 2026-11-05 |
+| 本番データ量 | receipts 8,336,981 / txs 3,744,552 / trades 3,647,910 (09-10〜)。3 表合計 約 6.5 GB (receipts 3.2 GB / txs 0.8 GB / trades 2.4 GB)、DB 全体 17 GB。mpg クラスタ ID は `k1v53ol527k08q6p` (旧 `z7y24ody2gmogqd1` は `fly mpg list` に出ない) | 2026-11-23 |
 
 ## 構成
 
@@ -90,6 +91,8 @@ Standard プランの定数 (`budget::STANDARD`) はコンパイル時定数。
 
 実測 (2026-10 下旬): forward 約 0.9k/日、新規 tx の enrich に必要なのは約 25k/日。Python が 110.5k/日張り付きなのは 09-07 以降の履歴バックログ (約 383 万 tx) を消化しているため。
 
+実測 (2026-11-06〜11-22、fly 上の Rust コレクタ): 日次 15k〜54k リクエスト (forward 1.2k〜2.1k、残りは enrich)。成功 tx は 14k〜52k/日で、日による振れが大きい。31 日合計は 66.6 万で月間壁 360 万の 18%。backlog 消化が終わったため、日次上限 113k に対して常に 5 割以上の余裕がある。
+
 ## カットオーバー手順 (Python cron → fly.io)
 
 方針 (2026-10-27 決定): **併用はしない**。理由は 2 つ。両者の台帳が独立で合計 137k/日では月間壁を約 17 日で突破すること、同じ :00/:30 に両者が 420/分で enrich すると 500/分を超えて毎サイクル 429 → 55 分 cooldown になること。
@@ -151,6 +154,43 @@ SELECT sum(requests) FROM ref_flow_ledger WHERE day > current_date - 31;
 -- pending の滞留
 SELECT count(*) FROM ref_flow_txs WHERE enriched_at IS NULL;
 ```
+
+### 接続方法
+
+読み取り専用ロール `watcher` で接続する。SQL は標準入力から流せる。クラスタ ID は `fly mpg list -o f-athens` で確認する (11-05 時点の `z7y24ody2gmogqd1` から変わっている)。
+
+```
+printf '%s\n' "SELECT ..." | fly mpg connect k1v53ol527k08q6p -u watcher -d fly-db
+```
+
+ローカルの proxy ポートは 16380 固定なので、他の `fly mpg connect` / importer と同時には開けない。ログは `fly logs -a zaciraci --no-tail` を `ref_flow` で絞る (`cycle start` / `forward done` / `enrich done` / `cycle done`)。
+
+```sql
+-- サイクル欠落 (fwd の間隔が 40 分超)
+SELECT prev, run_at, run_at - prev AS gap
+  FROM (SELECT run_at, lag(run_at) OVER (ORDER BY run_at) AS prev
+          FROM ref_flow_runs WHERE stream = 'fwd') s
+ WHERE run_at - prev > interval '40 min';
+
+-- 日別・stream 別の集計 (429 の有無)
+SELECT run_at::date AS day, stream, count(*) AS passes, sum(credits) AS credits, sum(http429) AS http429
+  FROM ref_flow_runs GROUP BY 1, 2 ORDER BY 1 DESC, 2;
+```
+
+### 稼働確認 2026-11-23 (02:13 UTC)
+
+| 観点 | 結果 |
+|---|---|
+| プロセス | fly v30 (1.5.1)、machine started、ヘルスチェック passing |
+| 鮮度 | 最新レシート 01:59 UTC、最終成功サイクル 02:01 UTC |
+| サイクル欠落 | 11-06 以降なし (fwd は毎日 48 パス) |
+| 429 / cooldown | `stop=RateLimited` は 11-04 15:02〜11-05 04:02 UTC の 10 回のみ (1.5.0)。1.5.1 以降は `http429` が全パス 0。`cooldown_until` は 11-05 04:57 UTC のまま |
+| enrich | pending 0、隔離 0。11-06 以降の途中停止は 11-21 04:25 UTC の `stop=Deadline` 1 回のみ (候補 3,720 中 3,589 を処理、残りは次サイクルで消化) |
+| gap | 未消化 0。forward が 100 ページ上限に達したのは 7 回 (11-10 ×2、11-14、11-15、11-20 ×2、11-21)。いずれも同じサイクル内の gap パスで閉じた (`closed=1`) |
+| 予算 | 当日 1,436 / 113,000、31 日合計 665,507 / 3,600,000 |
+
+- 11-12 と 11-15 は enrich パスが 47 回 (fwd は 48 回)。原因は未調査。該当日の tx は後続サイクルで全件 enrich 済みで、データへの影響はない。
+- `.tmp/ref_flow/Makefile.toml` の `verify` タスクは旧クラスタ ID `z7y24ody2gmogqd1` を指したまま (要修正)。
 
 ## 決定の記録
 
